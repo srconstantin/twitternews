@@ -1,10 +1,9 @@
 import { Tweet } from "@/lib/types";
 import { TweetFetcher } from "@/lib/fetcher/types";
 
-// twitterapi.io client. Endpoint paths and response shapes were written against
-// their docs as of Aug 2026 — verify against https://docs.twitterapi.io if
-// requests start failing; the service iterates.
-const BASE = "https://api.twitterapi.io";
+// The fetcher keeps the existing wire format for both hosts.
+class PermanentRequestError extends Error {}
+
 const MAX_PAGES_PER_ACCOUNT = 2;
 const RETRIES = 5;
 // twitterapi.io enforces a strict QPS cap (low on entry-level tiers): all
@@ -28,13 +27,16 @@ interface RawTweet {
 
 export class TwitterApiIoFetcher implements TweetFetcher {
   private apiKey: string;
+  private origin: string;
   private log: (msg: string) => void;
 
   constructor(log: (msg: string) => void = console.log) {
-    const key = process.env.TWITTERAPI_IO_KEY;
+    const blipbirdKey = process.env.BLIPBIRD_API_KEY?.trim();
+    const key = blipbirdKey || process.env.TWITTERAPI_IO_KEY?.trim();
+    this.origin = blipbirdKey ? "https://api.blipbird.com" : "https://api.twitterapi.io";
     if (!key) {
       throw new Error(
-        "TWITTERAPI_IO_KEY is not set. Get one at https://twitterapi.io and add it to .env.local"
+        "Set BLIPBIRD_API_KEY or TWITTERAPI_IO_KEY in .env.local"
       );
     }
     this.apiKey = key;
@@ -54,7 +56,7 @@ export class TwitterApiIoFetcher implements TweetFetcher {
   }
 
   private async get(pathname: string, params: Record<string, string>): Promise<unknown> {
-    const url = new URL(BASE + pathname);
+    const url = new URL(this.origin + pathname);
     for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
     let lastError: unknown;
     for (let i = 0; i < RETRIES; i++) {
@@ -62,18 +64,17 @@ export class TwitterApiIoFetcher implements TweetFetcher {
       try {
         const res = await fetch(url, {
           headers: { "x-api-key": this.apiKey },
+          redirect: "error",
           signal: AbortSignal.timeout(30_000),
         });
         if (res.status === 429 || res.status >= 500) {
-          lastError = new Error(`twitterapi.io ${res.status} on ${pathname}`);
+          lastError = new Error(`${url.hostname} ${res.status} on ${pathname}`);
           this.log(`  rate-limited (${res.status}), backing off ${5 * 2 ** i}s`);
           await sleep(5000 * 2 ** i);
           continue;
         }
         if (!res.ok) {
-          throw new Error(
-            `twitterapi.io ${res.status} on ${pathname}: ${(await res.text()).slice(0, 300)}`
-          );
+          throw new PermanentRequestError(`${url.hostname} ${res.status} on ${pathname}`);
         }
         const body = (await res.json()) as {
           status?: string;
@@ -83,13 +84,14 @@ export class TwitterApiIoFetcher implements TweetFetcher {
         // Some errors come back as HTTP 200 with an error envelope.
         if (body.status === "error" || (body.code !== undefined && body.code !== 0)) {
           lastError = new Error(
-            `twitterapi.io error envelope on ${pathname}: code=${body.code} msg=${body.msg}`
+            `${url.hostname} error envelope on ${pathname}: code=${body.code} msg=${body.msg}`
           );
           await sleep(5000 * 2 ** i);
           continue;
         }
         return body;
       } catch (err) {
+        if (err instanceof PermanentRequestError) throw err;
         lastError = err;
         await sleep(5000 * 2 ** i);
       }
@@ -133,6 +135,7 @@ export class TwitterApiIoFetcher implements TweetFetcher {
     const fullQuery = `${query} since:${sinceOp}`;
     const tweets: Tweet[] = [];
     let cursor = "";
+    const seenCursors = new Set<string>();
     while (tweets.length < maxResults) {
       const data = (await this.get("/twitter/tweet/advanced_search", {
         query: fullQuery,
@@ -147,6 +150,8 @@ export class TwitterApiIoFetcher implements TweetFetcher {
       tweets.push(...raw.map((t) => normalizeTweet(t)));
       this.log(`  search "${query}": ${tweets.length} tweets so far`);
       if (!data.has_next_page || !data.next_cursor || raw.length === 0) break;
+      if (seenCursors.has(data.next_cursor)) break;
+      seenCursors.add(data.next_cursor);
       cursor = data.next_cursor;
     }
     return tweets.slice(0, maxResults);
