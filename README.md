@@ -18,8 +18,11 @@ cp .env.example .env.local   # fill in keys (see comments in the file)
 ```
 
 - `ANTHROPIC_API_KEY` — required for real runs.
-- `TWITTERAPI_IO_KEY` — required for real tweet fetching (twitterapi.io,
-  ~$0.15/1k tweets).
+- `BLIPBIRD_API_KEY` — set this in the pipeline environment to fetch timelines
+  and search after TwitterAPI.io's shutdown. It takes precedence over the legacy
+  `TWITTERAPI_IO_KEY`, which is never sent to Blipbird. For GitHub Actions,
+  map the new repository secret to `BLIPBIRD_API_KEY` on the pipeline step
+  in your deployment. Creating a secret alone does not pass it to the job.
 - `BLOB_READ_WRITE_TOKEN` — optional locally; without it, data goes to `.data/`.
 - `CRON_SECRET` — required in production for the cron endpoint.
 
@@ -59,6 +62,6 @@ If a run times out, hit the endpoint again — it resumes from checkpoints.
 
 ## Cost
 
-Roughly $2/day at default caps (`maxTweets: 1500`/theme): ~$0.5–0.7 twitterapi.io,
+Roughly $2/day at default caps (`maxTweets: 1500`/theme): ~$0.5–0.7 X data,
 ~$0.8 Haiku filtering/clustering, ~$0.75 Sonnet summaries. Tune via `maxTweets`,
 `topN`, and the `min_faves` thresholds in the search queries.
